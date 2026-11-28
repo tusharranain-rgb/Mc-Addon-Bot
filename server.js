@@ -719,7 +719,7 @@ function createMineflayerBot(slotId: string, cfg: any) {
     username: cfg.username,
     version: cfg.version && cfg.version !== "auto" ? cfg.version : false,
     auth: "offline",
-    hideErrors: true,
+    hideErrors: false,
     physicsEnabled: true,
     checkTimeoutInterval: 60_000,
     ...(physicsTick !== 50 ? { physicsInterval: physicsTick } : {}),
@@ -817,18 +817,21 @@ function createMineflayerBot(slotId: string, cfg: any) {
     emitLog(slotId, "[Error]", String(err?.message ?? err));
   });
 
-  b.on("kicked", (reason: any) => {
+  b.on("kicked", (reason) => {
     if (b !== state.bot) return;
+
+    const rawReason = typeof reason === "string"
+        ? reason
+        : JSON.stringify(reason);
+
+    emitLog(slotId, "[DEBUG]", `Raw Kick Reason: ${rawReason || "<EMPTY>"}`);
+
     const msg = parseKickReason(reason);
-    emitLog(slotId, "[System]", `❌ Kicked: ${msg}`);
-    sendDiscordWebhook(`[!] **Slot ${slotId} Kicked**: ${msg}`, 0xff0000);
+    emitLog(slotId, "[System]", `Kicked: ${msg || "<EMPTY>"}`);
+
     destroyBot(state);
-    const isGhost =
-      msg.toLowerCase().includes("already online") ||
-      msg.toLowerCase().includes("already connected") ||
-      msg.toLowerCase().includes("logged in from another location");
-    scheduleReconnect(state, isGhost ? GHOST_DELAY_MS : undefined);
-  });
+    scheduleReconnect(state);
+});
 
   b.on("end", (reason: any) => {
     if (b !== state.bot) return;
