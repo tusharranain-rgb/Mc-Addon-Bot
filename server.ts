@@ -24,14 +24,14 @@ try {
   Movements = pathfinderPkg?.Movements;
   goals = pathfinderPkg?.goals;
   GoalBlock = goals?.GoalBlock;
-} catch (e) {
+} catch {
   console.log("[Notice] mineflayer-pathfinder package not installed. Anti-AFK will run without pathfinder.");
 }
 
 let minecraftData: any = null;
 try {
   minecraftData = customRequire("minecraft-data");
-} catch (e) {
+} catch {
   console.log("[Notice] minecraft-data package not installed.");
 }
 
@@ -45,7 +45,6 @@ const io = new Server(httpServer, { cors: { origin: "*" } });
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Serve static files from public or dist directory if present
 const publicDir = path.join(__dirname, "public");
 if (fs.existsSync(publicDir)) {
   app.use(express.static(publicDir));
@@ -61,7 +60,6 @@ const DATA_FILE = path.join(__dirname, "bot-slots.json");
 const AUTH_FILE = path.join(__dirname, "auth-data.json");
 const LOGS_LIMIT = 500;
 
-// Logging store for web dashboard / logs
 const inMemoryLogs: string[] = [];
 
 function addGlobalLog(msg: string) {
@@ -79,7 +77,8 @@ function getGlobalLogs(): string[] {
 }
 
 // Encryption helpers for passwords
-const ENC_KEY = crypto.createHash("sha256")
+const ENC_KEY = crypto
+  .createHash("sha256")
   .update(process.env.SESSION_SECRET || "mc-afk-enc-key-change-me")
   .digest();
 
@@ -139,15 +138,15 @@ function saveAuthData(d: AuthData) {
 
 function purgeAuthData(d: AuthData): AuthData {
   const now = Date.now();
-  d.sessions = d.sessions.filter(s => s.expiresAt > now);
-  d.tempAccounts = d.tempAccounts.filter(a => !a.revoked || a.expiresAt > now);
+  d.sessions = d.sessions.filter((s) => s.expiresAt > now);
+  d.tempAccounts = d.tempAccounts.filter((a) => !a.revoked || a.expiresAt > now);
   return d;
 }
 
 function extractToken(req: express.Request): string | null {
   const auth = req.headers.authorization;
   if (auth?.startsWith("Bearer ")) return auth.slice(7);
-  const cookie = (req.headers.cookie || "").split(";").find(c => c.trim().startsWith("mc_token="));
+  const cookie = (req.headers.cookie || "").split(";").find((c) => c.trim().startsWith("mc_token="));
   if (cookie) return cookie.trim().slice("mc_token=".length);
   return null;
 }
@@ -156,7 +155,7 @@ function getSession(req: express.Request) {
   const token = extractToken(req);
   if (!token) return null;
   const d = purgeAuthData(loadAuthData());
-  return d.sessions.find(s => s.token === token && s.expiresAt > Date.now()) ?? null;
+  return d.sessions.find((s) => s.token === token && s.expiresAt > Date.now()) ?? null;
 }
 
 function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -166,36 +165,6 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
     return;
   }
   (req as any).session = session;
-  next();
-}
-
-function requireSlotAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const session = getSession(req);
-  if (!session) {
-    res.status(401).json({ error: "Not logged in" });
-    return;
-  }
-  if (session.type === "admin") {
-    (req as any).session = session;
-    next();
-    return;
-  }
-  const d = loadAuthData();
-  const account = d.tempAccounts.find(a => a.id === session.tempAccountId && !a.revoked && a.expiresAt > Date.now());
-  if (!account) {
-    res.status(403).json({ error: "Account expired or revoked" });
-    return;
-  }
-  if (!account.allowedSlot) {
-    res.status(403).json({ error: "No slot assigned to your account" });
-    return;
-  }
-  if (req.params.id && req.params.id !== String(account.allowedSlot)) {
-    res.status(403).json({ error: `Access denied — you can only use Slot ${account.allowedSlot}` });
-    return;
-  }
-  (req as any).session = session;
-  (req as any).allowedSlot = String(account.allowedSlot);
   next();
 }
 
@@ -229,7 +198,7 @@ app.post("/api/auth/login", (req, res) => {
     return;
   }
   const account = d.tempAccounts.find(
-    a => a.username === username && a.passwordHash === hash && !a.revoked && a.expiresAt > Date.now()
+    (a) => a.username === username && a.passwordHash === hash && !a.revoked && a.expiresAt > Date.now()
   );
   if (!account) {
     res.status(401).json({ error: "Invalid credentials or account expired" });
@@ -249,7 +218,7 @@ app.get("/api/auth/verify", (req, res) => {
     return;
   }
   const d = loadAuthData();
-  const acc = session.type === "temp" ? d.tempAccounts.find(a => a.id === session.tempAccountId) : null;
+  const acc = session.type === "temp" ? d.tempAccounts.find((a) => a.id === session.tempAccountId) : null;
   res.json({
     valid: true,
     username: session.username,
@@ -263,7 +232,7 @@ app.post("/api/auth/logout", (req, res) => {
   const token = extractToken(req);
   if (token) {
     const d = loadAuthData();
-    d.sessions = d.sessions.filter(s => s.token !== token);
+    d.sessions = d.sessions.filter((s) => s.token !== token);
     saveAuthData(d);
   }
   res.json({ success: true });
@@ -291,7 +260,7 @@ app.post("/api/admin/temp-accounts", requireAdmin, (req, res) => {
   }
   const d = loadAuthData();
   const now = Date.now();
-  const existing = d.tempAccounts.find(a => a.username === username && !a.revoked && a.expiresAt > now);
+  const existing = d.tempAccounts.find((a) => a.username === username && !a.revoked && a.expiresAt > now);
   if (existing) {
     res.status(409).json({ error: "Username already in use" });
     return;
@@ -319,7 +288,7 @@ app.get("/api/admin/temp-accounts", requireAdmin, (_req, res) => {
 
 app.get("/api/admin/temp-accounts/passwords", requireAdmin, (_req, res) => {
   const d = purgeAuthData(loadAuthData());
-  const result = d.tempAccounts.map(a => ({
+  const result = d.tempAccounts.map((a) => ({
     id: a.id,
     username: a.username,
     label: a.label,
@@ -333,13 +302,13 @@ app.get("/api/admin/temp-accounts/passwords", requireAdmin, (_req, res) => {
 
 app.delete("/api/admin/temp-accounts/:id", requireAdmin, (req, res) => {
   const d = loadAuthData();
-  const a = d.tempAccounts.find(acc => acc.id === req.params.id);
+  const a = d.tempAccounts.find((acc) => acc.id === req.params.id);
   if (!a) {
     res.status(404).json({ error: "Account not found" });
     return;
   }
   a.revoked = true;
-  d.sessions = d.sessions.filter(s => s.tempAccountId !== a.id);
+  d.sessions = d.sessions.filter((s) => s.tempAccountId !== a.id);
   saveAuthData(d);
   res.json({ success: true });
 });
@@ -349,9 +318,9 @@ app.get("/api/admin/stats", requireAdmin, (_req, res) => {
   const now = Date.now();
   res.json({
     totalAccounts: d.tempAccounts.length,
-    active: d.tempAccounts.filter(a => !a.revoked && a.expiresAt > now).length,
-    expired: d.tempAccounts.filter(a => a.expiresAt <= now || a.revoked).length,
-    activeSessions: d.sessions.filter(s => s.expiresAt > now).length,
+    active: d.tempAccounts.filter((a) => !a.revoked && a.expiresAt > now).length,
+    expired: d.tempAccounts.filter((a) => a.expiresAt <= now || a.revoked).length,
+    activeSessions: d.sessions.filter((s) => s.expiresAt > now).length,
   });
 });
 
@@ -377,7 +346,7 @@ function sendDiscordWebhook(content: string, color = 0x0099ff) {
       embeds: [
         {
           description: content,
-          color: color,
+          color,
           timestamp: new Date().toISOString(),
           footer: { text: "Minecraft Multi-Slot Bot" },
         },
@@ -413,10 +382,6 @@ const RECONNECT_MAX_MS = 5 * 60_000;
 const GHOST_DELAY_MS = 45_000;
 const JITTER_MS = 3_000;
 const SPAWN_ACTION_DELAY_MS = 1_800;
-
-// ================================================================
-//  SONAR ANTI-BOT — Verification pass hone ke 3s baad fast rejoin
-// ================================================================
 const SONAR_RECONNECT_MS = 3_000;
 
 function isSonarKick(msg: any): boolean {
@@ -484,8 +449,6 @@ interface BotState {
   reconnectAttempts: number;
   lastActivity: number;
   startTime: number;
-  lockedTarget?: any;
-  lockedTargetExpiry?: number;
 }
 
 const botStates = new Map<string, BotState>();
@@ -562,25 +525,22 @@ function parseKickReason(reason: any): string {
   }
 }
 
-// Clear internal timers for anti-AFK modules
 function stopAfk(state: BotState) {
   if (state.spawnTimer) {
     clearTimeout(state.spawnTimer);
     state.spawnTimer = null;
   }
   if (state.afkTimers && state.afkTimers.length > 0) {
-    state.afkTimers.forEach(t => clearInterval(t));
+    state.afkTimers.forEach((t) => clearInterval(t));
     state.afkTimers = [];
   }
 }
 
-// ADVANCED ANTI-AFK ENGINE + COMBAT + AUTO-EAT + BED MODULES
-function startAfkModules(state: BotState, cfg: any) {
+function startAfkModules(state: BotState, _cfg: any) {
   stopAfk(state);
   const b = state.bot;
   if (!b) return;
 
-  // 1. Movement AFK Loop (Forward/Back/Jump)
   const afkInterval = setInterval(() => {
     if (!state.bot?.entity) return;
     try {
@@ -607,7 +567,6 @@ function startAfkModules(state: BotState, cfg: any) {
   }, 20_000);
   state.afkTimers.push(afkInterval);
 
-  // 2. Arm Swinging
   const swingInterval = setInterval(() => {
     if (!state.bot?.entity) return;
     try {
@@ -616,7 +575,6 @@ function startAfkModules(state: BotState, cfg: any) {
   }, 10_000 + Math.floor(Math.random() * 20_000));
   state.afkTimers.push(swingInterval);
 
-  // 3. Hotbar Cycling
   const hotbarInterval = setInterval(() => {
     if (!state.bot?.entity) return;
     try {
@@ -626,7 +584,6 @@ function startAfkModules(state: BotState, cfg: any) {
   }, 30_000 + Math.floor(Math.random() * 30_000));
   state.afkTimers.push(hotbarInterval);
 
-  // 4. Random Look Around
   const lookInterval = setInterval(() => {
     if (!state.bot?.entity) return;
     try {
@@ -638,7 +595,6 @@ function startAfkModules(state: BotState, cfg: any) {
   }, 15_000 + Math.floor(Math.random() * 20_000));
   state.afkTimers.push(lookInterval);
 
-  // 5. Teabagging / Sneak
   const teabagInterval = setInterval(() => {
     if (!state.bot?.entity) return;
     if (Math.random() > 0.7) {
@@ -659,7 +615,6 @@ function startAfkModules(state: BotState, cfg: any) {
   }, 60_000 + Math.floor(Math.random() * 60_000));
   state.afkTimers.push(teabagInterval);
 
-  // 6. Auto-Eat on Health Event
   b.on("health", () => {
     try {
       if (b.food < 14) {
@@ -673,7 +628,6 @@ function startAfkModules(state: BotState, cfg: any) {
     } catch {}
   });
 
-  // 7. Auto Bed / Night Sleeping
   let isTryingToSleep = false;
   const bedInterval = setInterval(async () => {
     if (!state.bot?.entity) return;
@@ -709,7 +663,7 @@ function cancelReconnect(state: BotState) {
 }
 
 function calcBackoff(attempts: number) {
-  const base = Math.min(RECONNECT_BASE_MS * (2 ** attempts), RECONNECT_MAX_MS);
+  const base = Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
   return Math.max(RECONNECT_BASE_MS, base + (Math.random() - 0.5) * 2 * JITTER_MS);
 }
 
@@ -780,8 +734,11 @@ function createMineflayerBot(slotId: string, cfg: any) {
 
     const pingMs = cfg.pingInterval ? `${cfg.pingInterval}s ping` : "default ping";
     const fpsVal = cfg.fps ? `${cfg.fps} FPS` : "default FPS";
-    emitLog(slotId, "[System]", `✅ Joined ${cfg.host}:${cfg.port || 25565} as ${cfg.username} [${pingMs}, ${fpsVal}] (Version: ${b.version})`);
-
+    emitLog(
+      slotId,
+      "[System]",
+      `✅ Joined ${cfg.host}:${cfg.port || 25565} as ${cfg.username} [${pingMs}, ${fpsVal}] (Version: ${b.version})`
+    );
     sendDiscordWebhook(`[+] **Slot ${slotId} Connected**: \`${cfg.username}\` joined \`${cfg.host}\``, 0x4ade80);
 
     if (state.spawnTimer) clearTimeout(state.spawnTimer);
@@ -791,7 +748,6 @@ function createMineflayerBot(slotId: string, cfg: any) {
 
       startAfkModules(state, cfg);
 
-      // Auto Pathfinder default Movements setup
       if (minecraftData && Movements) {
         try {
           const mcData = minecraftData(b.version);
@@ -803,7 +759,6 @@ function createMineflayerBot(slotId: string, cfg: any) {
         } catch {}
       }
 
-      // Auto login/register password execution
       const rp = decryptPass(cfg.password);
       if (rp) {
         try {
@@ -898,3 +853,242 @@ function createMineflayerBot(slotId: string, cfg: any) {
     scheduleReconnect(state);
   });
 }
+
+function startSlot(slotId: string) {
+  const data = getSlotData(slotId);
+  if (!data?.registered) return { ok: false, error: "Slot not registered" };
+  if (!data.host) return { ok: false, error: "No host configured" };
+  const state = getState(slotId);
+  state.shouldReconnect = false;
+  cancelReconnect(state);
+  destroyBot(state);
+  state.reconnectAttempts = 0;
+  state.shouldReconnect = true;
+  state.isReconnecting = false;
+  state.destroyed = false;
+  createMineflayerBot(slotId, data);
+  return { ok: true };
+}
+
+function stopSlot(slotId: string) {
+  const state = getState(slotId);
+  state.shouldReconnect = false;
+  state.isReconnecting = false;
+  state.reconnectAttempts = 0;
+  cancelReconnect(state);
+  destroyBot(state);
+  emitStatus(slotId);
+  return { ok: true };
+}
+
+function restartSlot(slotId: string) {
+  stopSlot(slotId);
+  setTimeout(() => startSlot(slotId), 2_000);
+  return { ok: true };
+}
+
+// ================================================================
+//  EXPRESS SLOT CONTROL API ROUTES
+// ================================================================
+
+app.get("/api/slots", (_req, res) => {
+  const result: Record<string, any> = {};
+  for (let i = 1; i <= MAX_SLOTS; i++) {
+    const id = String(i);
+    const data = slotsData[id] ?? null;
+    const state = getState(id);
+    result[id] = {
+      registered: data?.registered ?? false,
+      username: data?.username ?? null,
+      host: data?.host ?? null,
+      online: !!state.bot?.entity,
+      reconnecting: state.isReconnecting,
+      pingInterval: data?.pingInterval ?? null,
+      fps: data?.fps ?? null,
+    };
+  }
+  res.json(result);
+});
+
+app.get("/api/slot/:id/status", (req, res) => {
+  const id = req.params.id;
+  const state = getState(id);
+  const data = getSlotData(id);
+  const online = !!state.bot?.entity;
+  const players = online ? Object.values(state.bot.players ?? {}).map((p: any) => p.username) : [];
+  res.json({
+    slotId: id,
+    registered: data?.registered ?? false,
+    online,
+    reconnecting: state.isReconnecting,
+    playerCount: players.length,
+    players,
+    host: data?.host ?? null,
+    username: data?.username ?? null,
+    pingInterval: data?.pingInterval ?? null,
+    fps: data?.fps ?? null,
+    coords: state.bot?.entity?.position ?? null,
+  });
+});
+
+app.post("/api/slot/:id/register", (req, res) => {
+  const id = req.params.id;
+  const num = Number(id);
+  if (!num || num < 1 || num > MAX_SLOTS) {
+    res.status(400).json({ error: "Invalid slot ID (1-100)" });
+    return;
+  }
+  const { host, port, version, username, password, pingInterval, fps } = req.body;
+  if (!host || !username) {
+    res.status(400).json({ error: "host and username required" });
+    return;
+  }
+  const existing = getSlotData(id) ?? {};
+  setSlotData(id, {
+    ...existing,
+    host,
+    port: Number(port) || 25565,
+    version: version || "auto",
+    username,
+    password: encryptPass(password),
+    registered: true,
+    pingInterval: pingInterval ? Number(pingInterval) : null,
+    fps: fps ? Number(fps) : null,
+  });
+  emitLog(id, "[System]", `📝 Slot ${id} registered: ${username} @ ${host}`);
+  res.json({ ok: true });
+});
+
+app.post("/api/slot/:id/start", (req, res) => {
+  const result = startSlot(req.params.id);
+  if (!result.ok) {
+    res.status(400).json(result);
+    return;
+  }
+  emitLog(req.params.id, "[System]", "🚀 Bot starting...");
+  res.json(result);
+});
+
+app.post("/api/slot/:id/stop", (req, res) => {
+  res.json(stopSlot(req.params.id));
+  emitLog(req.params.id, "[System]", "⏹ Bot stopped.");
+});
+
+app.post("/api/slot/:id/restart", (req, res) => {
+  res.json(restartSlot(req.params.id));
+  emitLog(req.params.id, "[System]", "🔄 Restarting bot...");
+});
+
+app.post("/api/slot/:id/chat", (req, res) => {
+  const state = getState(req.params.id);
+  const { message } = req.body;
+  if (!message) {
+    res.status(400).json({ error: "message required" });
+    return;
+  }
+  if (!state.bot?.entity) {
+    res.status(400).json({ error: "Bot not online" });
+    return;
+  }
+  try {
+    state.bot.chat(message);
+    res.json({ ok: true });
+  } catch {
+    res.status(500).json({ error: "Failed to send" });
+  }
+});
+
+app.delete("/api/slot/:id", (req, res) => {
+  const id = req.params.id;
+  stopSlot(id);
+  deleteSlotData(id);
+  emitLog(id, "[System]", `🗑 Slot ${id} deleted.`);
+  io.emit("slotDeleted", { slotId: id });
+  res.json({ ok: true });
+});
+
+app.get("/api/slot/:id/settings", (req, res) => {
+  const d = getSlotData(req.params.id) ?? {};
+  const { password: _, ...safe } = d;
+  res.json(safe);
+});
+
+app.get("/api/admin/slot/:id/password", requireAdmin, (req, res) => {
+  const d = getSlotData(req.params.id);
+  if (!d?.registered) {
+    res.status(404).json({ error: "Slot not registered" });
+    return;
+  }
+  const plain = decryptPass(d.password);
+  res.json({ slotId: req.params.id, username: d.username, password: plain || "(no password set)" });
+});
+
+app.get("/api/logs", (_req, res) => {
+  res.json({ logs: getGlobalLogs() });
+});
+
+app.get("/ping", (_req, res) => res.send("pong"));
+
+app.get("/health", (_req, res) => {
+  const activeBots = [...botStates.values()].filter((s) => s.bot?.entity).length;
+  const slot1 = getState("1");
+  res.json({
+    status: activeBots > 0 ? "connected" : "disconnected",
+    activeBots,
+    uptime: Math.floor(process.uptime()),
+    coords: slot1?.bot?.entity?.position ?? null,
+    lastActivity: slot1?.lastActivity ?? Date.now(),
+    memoryUsage: (process.memoryUsage().heapUsed / 1024 / 1024).toFixed(2) + " MB",
+  });
+});
+
+app.get("/api/healthz", (_req, res) => {
+  const activeBots = [...botStates.values()].filter((s) => s.bot?.entity).length;
+  res.json({ status: "ok", activeBots });
+});
+
+io.on("connection", (socket) => {
+  socket.emit("logsHistory", getGlobalLogs());
+  for (let i = 1; i <= MAX_SLOTS; i++) {
+    const id = String(i);
+    if (slotsData[id]?.registered || botStates.has(id)) {
+      emitStatus(id);
+    }
+  }
+});
+
+// Optional Discord Bot if configured
+(async () => {
+  try {
+    if (process.env.DISCORD_BOT_TOKEN && process.env.DISCORD_CLIENT_ID && fs.existsSync(path.join(__dirname, "discord-bot.js"))) {
+      const mod: any = await import("./discord-bot.js");
+      if (typeof mod.startDiscordBot === "function") {
+        await mod.startDiscordBot();
+      }
+    }
+  } catch (e: any) {
+    addGlobalLog(`[Discord] Startup skipped/error: ${e?.message ?? e}`);
+  }
+})();
+
+// Keep-alive ping every 4 minutes when PUBLIC_URL / RENDER_EXTERNAL_URL is set
+const keepAliveUrl = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL;
+if (keepAliveUrl) {
+  setInterval(() => {
+    const target = `${keepAliveUrl.replace(/\/+$/, "")}/api/healthz`;
+    const client = target.startsWith("https") ? https : http;
+    client.get(target, (r) => r.resume()).on("error", () => {});
+  }, 4 * 60 * 1000);
+}
+
+process.on("uncaughtException", (err) => {
+  addGlobalLog(`[Uncaught Exception] ${err?.stack || err}`);
+});
+
+process.on("unhandledRejection", (reason: any) => {
+  addGlobalLog(`[Unhandled Rejection] ${reason?.stack || reason}`);
+});
+
+httpServer.listen(Number(PORT), "0.0.0.0", () => {
+  addGlobalLog(`[Server] Listening on port ${PORT}`);
+});
