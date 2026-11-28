@@ -168,6 +168,36 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
   next();
 }
 
+function requireSlotAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const session = getSession(req);
+  if (!session) {
+    res.status(401).json({ error: "Not logged in" });
+    return;
+  }
+  if (session.type === "admin") {
+    (req as any).session = session;
+    next();
+    return;
+  }
+  const d = loadAuthData();
+  const account = d.tempAccounts.find((a) => a.id === session.tempAccountId && !a.revoked && a.expiresAt > Date.now());
+  if (!account) {
+    res.status(403).json({ error: "Account expired or revoked" });
+    return;
+  }
+  if (!account.allowedSlot) {
+    res.status(403).json({ error: "No slot assigned to your account" });
+    return;
+  }
+  if (req.params.id && req.params.id !== String(account.allowedSlot)) {
+    res.status(403).json({ error: `Access denied — you can only use Slot ${account.allowedSlot}` });
+    return;
+  }
+  (req as any).session = session;
+  (req as any).allowedSlot = String(account.allowedSlot);
+  next();
+}
+
 function sanitizeAccount(a: any) {
   return {
     id: a.id,
@@ -377,12 +407,13 @@ function sendDiscordWebhook(content: string, color = 0x0099ff) {
 //  BOT SYSTEM (MULTI-SLOT & ANTI-AFK MODULES)
 // ================================================================
 
-const RECONNECT_BASE_MS = 12_000;
+const RECONNECT_BASE_MS = 14_000;
 const RECONNECT_MAX_MS = 5 * 60_000;
 const GHOST_DELAY_MS = 45_000;
-const JITTER_MS = 3_000;
-const SPAWN_ACTION_DELAY_MS = 1_800;
+const JITTER_MS = 4_000;
+const SPAWN_ACTION_DELAY_MS = 2_500;
 const SONAR_RECONNECT_MS = 3_000;
+const SONAR_FAILED_MIN_MS = 35_000;
 
 function isSonarKick(msg: any): boolean {
   const lower = String(msg ?? "").toLowerCase();
@@ -395,16 +426,48 @@ function isSonarKick(msg: any): boolean {
   );
 }
 
+function isSonarFailedKick(msg: any): boolean {
+  const lower = String(msg ?? "").toLowerCase();
+  return (
+    lower.includes("failed the bot verification") ||
+    lower.includes("before trying to verify again")
+  );
+}
+
 function extractText(component: any): string {
   if (!component) return "";
-  if (typeof component === "string") return component;
-  let result = String(component.text || component.translate || "");
-  if (Array.isArray(component.extra)) {
-    for (const child of component.extra) result += extractText(child);
+  if (typeof component === "string" || typeof component === "number") return String(component);
+
+  if (component.type && "value" in component) {
+    if (component.type === "string") return String(component.value ?? "");
+    if (component.type === "list" && component.value?.value && Array.isArray(component.value.value)) {
+      return component.value.value.map((item: any) => extractText(item)).join("");
+    }
+    if (component.type === "compound" && component.value && typeof component.value === "object") {
+      return extractText(component.value);
+    }
   }
+
+  let result = "";
+  if (typeof component.text === "string") result += component.text;
+  else if (component.text?.type === "string") result += String(component.text.value ?? "");
+
+  if (typeof component.translate === "string") result += component.translate;
+
+  const extraList = Array.isArray(component.extra)
+    ? component.extra
+    : Array.isArray(component.extra?.value?.value)
+      ? component.extra.value.value
+      : null;
+
+  if (extraList) {
+    for (const child of extraList) result += extractText(child);
+  }
+
   if (Array.isArray(component.with)) {
     for (const child of component.with) result += extractText(child);
   }
+
   return result;
 }
 
@@ -825,6 +888,14 @@ function createMineflayerBot(slotId: string, cfg: any) {
       return;
     }
 
+    if (isSonarFailedKick(msg)) {
+      const waitMs = Math.max(SONAR_FAILED_MIN_MS, calcBackoff(state.reconnectAttempts));
+      emitLog(slotId, "[System]", `⚠️ Sonar verification failed. Waiting ${Math.round(waitMs / 1000)}s before retry...`);
+      destroyBot(state);
+      scheduleReconnect(state, waitMs);
+      return;
+    }
+
     emitLog(slotId, "[System]", `❌ Kicked: ${msg}`);
     sendDiscordWebhook(`[!] **Slot ${slotId} Kicked**: ${msg}`, 0xff0000);
     destroyBot(state);
@@ -844,6 +915,14 @@ function createMineflayerBot(slotId: string, cfg: any) {
       sendDiscordWebhook(`[~] **Slot ${slotId} Sonar Verified**: Rejoining in ${SONAR_RECONNECT_MS / 1000}s...`, 0x38bdf8);
       destroyBot(state);
       scheduleReconnect(state, SONAR_RECONNECT_MS);
+      return;
+    }
+
+    if (isSonarFailedKick(reasonStr)) {
+      const waitMs = Math.max(SONAR_FAILED_MIN_MS, calcBackoff(state.reconnectAttempts));
+      emitLog(slotId, "[System]", `⚠️ Sonar verification failed. Waiting ${Math.round(waitMs / 1000)}s before retry...`);
+      destroyBot(state);
+      scheduleReconnect(state, waitMs);
       return;
     }
 
