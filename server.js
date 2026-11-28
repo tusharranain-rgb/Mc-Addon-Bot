@@ -12,11 +12,11 @@ import { createRequire } from "module";
 
 const customRequire = typeof require !== "undefined" ? require : createRequire(import.meta.url);
 
-let pathfinderPkg: any = null;
-let pathfinder: any = null;
-let Movements: any = null;
-let goals: any = null;
-let GoalBlock: any = null;
+let pathfinderPkg = null;
+let pathfinder = null;
+let Movements = null;
+let goals = null;
+let GoalBlock = null;
 
 try {
   pathfinderPkg = customRequire("mineflayer-pathfinder");
@@ -28,7 +28,7 @@ try {
   console.log("[Notice] mineflayer-pathfinder package not installed. Anti-AFK will run without pathfinder.");
 }
 
-let minecraftData: any = null;
+let minecraftData = null;
 try {
   minecraftData = customRequire("minecraft-data");
 } catch (e) {
@@ -120,8 +120,8 @@ function generateToken(): string {
 }
 
 interface AuthData {
-  tempAccounts: any[];
-  sessions: any[];
+  tempAccounts[];
+  sessions[];
 }
 
 function loadAuthData(): AuthData {
@@ -199,7 +199,7 @@ function requireSlotAccess(req: express.Request, res: express.Response, next: ex
   next();
 }
 
-function sanitizeAccount(a: any) {
+function sanitizeAccount(a) {
   return {
     id: a.id,
     username: a.username,
@@ -399,7 +399,7 @@ function sendDiscordWebhook(content: string, color = 0x0099ff) {
     req.on("error", (e) => addGlobalLog(`[Discord] Error: ${e.message}`));
     req.write(payload);
     req.end();
-  } catch (e: any) {
+  } catch (e) {
     addGlobalLog(`[Discord] Webhook error: ${e.message}`);
   }
 }
@@ -432,7 +432,7 @@ function getSlotData(id: string) {
   return slotsData[String(id)] ?? null;
 }
 
-function setSlotData(id: string, data: any) {
+function setSlotData(id: string, data) {
   slotsData[String(id)] = data;
   saveSlots(slotsData);
 }
@@ -444,16 +444,16 @@ function deleteSlotData(id: string) {
 
 interface BotState {
   slotId: string;
-  bot: any;
-  reconnectTimer: any;
-  afkTimers: any[];
+  bot;
+  reconnectTimer;
+  afkTimers[];
   shouldReconnect: boolean;
   isReconnecting: boolean;
   destroyed: boolean;
   reconnectAttempts: number;
   lastActivity: number;
   startTime: number;
-  lockedTarget?: any;
+  lockedTarget?;
   lockedTargetExpiry?: number;
 }
 
@@ -493,7 +493,7 @@ function emitStatus(slotId: string) {
     coords: state.bot?.entity?.position ?? null,
   };
   if (state.bot?.entity) {
-    const players = Object.values(state.bot.players ?? {}).map((p: any) => p.username);
+    const players = Object.values(state.bot.players ?? {}).map((p) => p.username);
     status.online = true;
     status.reconnecting = false;
     status.playerCount = players.length;
@@ -509,7 +509,7 @@ function emitLog(slotId: string, sender: string, message: string) {
   io.emit("botLog", { slotId: String(slotId), sender, message, timestamp: new Date().toISOString() });
 }
 
-function parseKickReason(reason: any): string {
+function parseKickReason(reason): string {
   try {
     if (typeof reason === "string") {
       try {
@@ -537,7 +537,7 @@ function stopAfk(state: BotState) {
 }
 
 // ADVANCED ANTI-AFK ENGINE + COMBAT + AUTO-EAT + BED MODULES
-function startAfkModules(state: BotState, cfg: any) {
+function startAfkModules(state: BotState, cfg) {
   stopAfk(state);
   const b = state.bot;
   if (!b) return;
@@ -625,7 +625,7 @@ function startAfkModules(state: BotState, cfg: any) {
   b.on("health", () => {
     try {
       if (b.food < 14) {
-        const food = b.inventory?.items()?.find((i: any) => i.foodPoints && i.foodPoints > 0);
+        const food = b.inventory?.items()?.find((i) => i.foodPoints && i.foodPoints > 0);
         if (food) {
           b.equip(food, "hand")
             .then(() => b.consume())
@@ -643,7 +643,7 @@ function startAfkModules(state: BotState, cfg: any) {
       const isNight = b.time?.timeOfDay >= 12500 && b.time?.timeOfDay <= 23500;
       if (isNight && !isTryingToSleep) {
         const bedBlock = b.findBlock?.({
-          matching: (block: any) => block.name.includes("bed"),
+          matching: (block) => block.name.includes("bed"),
           maxDistance: 8,
         });
         if (bedBlock) {
@@ -707,7 +707,7 @@ function scheduleReconnect(state: BotState, delayOverrideMs?: number) {
   }, delay);
 }
 
-function createMineflayerBot(slotId: string, cfg: any) {
+function createMineflayerBot(slotId: string, cfg) {
   const state = getState(slotId);
   state.destroyed = false;
 
@@ -777,7 +777,7 @@ function createMineflayerBot(slotId: string, cfg: any) {
     emitLog(slotId, username, message);
   });
 
-  b.on("message", (jsonMsg: any) => {
+  b.on("message", (jsonMsg) => {
     if (b !== state.bot) return;
     const raw = jsonMsg.toString();
     const lower = raw.toLowerCase();
@@ -812,7 +812,7 @@ function createMineflayerBot(slotId: string, cfg: any) {
   b.on("playerLeft", () => {
     if (b === state.bot) emitStatus(slotId);
   });
-  b.on("error", (err: any) => {
+  b.on("error", (err) => {
     if (b !== state.bot) return;
     emitLog(slotId, "[Error]", String(err?.message ?? err));
   });
@@ -833,7 +833,7 @@ function createMineflayerBot(slotId: string, cfg: any) {
     scheduleReconnect(state);
 });
 
-  b.on("end", (reason: any) => {
+  b.on("end", (reason) => {
     if (b !== state.bot) return;
     emitLog(slotId, "[System]", `🔌 Disconnected: ${String(reason ?? "unknown")}`);
     sendDiscordWebhook(`[-] **Slot ${slotId} Disconnected**: ${String(reason ?? "unknown")}`, 0xf87171);
@@ -903,7 +903,7 @@ app.get("/api/slot/:id/status", (req, res) => {
   const state = getState(id);
   const data = getSlotData(id);
   const online = !!state.bot?.entity;
-  const players = online ? Object.values(state.bot.players ?? {}).map((p: any) => p.username) : [];
+  const players = online ? Object.values(state.bot.players ?? {}).map((p) => p.username) : [];
   res.json({
     slotId: id,
     registered: data?.registered ?? false,
@@ -1303,7 +1303,7 @@ app.post("/command", (req, res) => {
     try {
       state.bot.chat(cmd);
       res.json({ success: true, msg: `Sent to slot 1: ${cmd}` });
-    } catch (e: any) {
+    } catch (e) {
       res.json({ success: false, msg: e.message });
     }
   } else {
@@ -1344,7 +1344,7 @@ if (pingTarget) {
     try {
       await fetch(selfUrl);
       addGlobalLog(`[KeepAlive] ✅ Self-ping OK — ${new Date().toLocaleTimeString()}`);
-    } catch (e: any) {
+    } catch (e) {
       addGlobalLog(`[KeepAlive] ⚠️ Ping failed: ${e.message}`);
     }
   }, interval);
