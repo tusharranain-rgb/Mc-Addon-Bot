@@ -412,6 +412,36 @@ const RECONNECT_BASE_MS = 12_000;
 const RECONNECT_MAX_MS = 5 * 60_000;
 const GHOST_DELAY_MS = 45_000;
 const JITTER_MS = 3_000;
+const SPAWN_ACTION_DELAY_MS = 1_800;
+
+// ================================================================
+//  SONAR ANTI-BOT — Verification pass hone ke 3s baad fast rejoin
+// ================================================================
+const SONAR_RECONNECT_MS = 3_000;
+
+function isSonarKick(msg: any): boolean {
+  const lower = String(msg ?? "").toLowerCase();
+  return (
+    lower.includes("successfully passed the verification") ||
+    lower.includes("you are now able to play on the server") ||
+    lower.includes("you are now able to play when you reconnect") ||
+    (lower.includes("sonar") && lower.includes("reconnect")) ||
+    (lower.includes("verification") && lower.includes("reconnect"))
+  );
+}
+
+function extractText(component: any): string {
+  if (!component) return "";
+  if (typeof component === "string") return component;
+  let result = String(component.text || component.translate || "");
+  if (Array.isArray(component.extra)) {
+    for (const child of component.extra) result += extractText(child);
+  }
+  if (Array.isArray(component.with)) {
+    for (const child of component.with) result += extractText(child);
+  }
+  return result;
+}
 
 function loadSlots(): Record<string, any> {
   try {
@@ -446,6 +476,7 @@ interface BotState {
   slotId: string;
   bot: any;
   reconnectTimer: any;
+  spawnTimer: any;
   afkTimers: any[];
   shouldReconnect: boolean;
   isReconnecting: boolean;
@@ -464,6 +495,7 @@ function freshState(slotId: string): BotState {
     slotId,
     bot: null,
     reconnectTimer: null,
+    spawnTimer: null,
     afkTimers: [],
     shouldReconnect: false,
     isReconnecting: false,
@@ -514,13 +546,15 @@ function parseKickReason(reason: any): string {
     if (typeof reason === "string") {
       try {
         const parsed = JSON.parse(reason);
-        return String(parsed?.text ?? parsed?.extra?.[0]?.text ?? reason);
+        const extracted = extractText(parsed).trim();
+        return extracted || reason || "unknown";
       } catch {
-        return reason;
+        return reason || "unknown";
       }
     }
     if (reason && typeof reason === "object") {
-      return String(reason.text ?? reason.message ?? JSON.stringify(reason));
+      const extracted = extractText(reason).trim();
+      return extracted || String(reason.text ?? reason.message ?? JSON.stringify(reason));
     }
     return String(reason ?? "unknown");
   } catch {
@@ -530,6 +564,10 @@ function parseKickReason(reason: any): string {
 
 // Clear internal timers for anti-AFK modules
 function stopAfk(state: BotState) {
+  if (state.spawnTimer) {
+    clearTimeout(state.spawnTimer);
+    state.spawnTimer = null;
+  }
   if (state.afkTimers && state.afkTimers.length > 0) {
     state.afkTimers.forEach(t => clearInterval(t));
     state.afkTimers = [];
@@ -746,30 +784,33 @@ function createMineflayerBot(slotId: string, cfg: any) {
 
     sendDiscordWebhook(`[+] **Slot ${slotId} Connected**: \`${cfg.username}\` joined \`${cfg.host}\``, 0x4ade80);
 
-    startAfkModules(state, cfg);
+    if (state.spawnTimer) clearTimeout(state.spawnTimer);
+    state.spawnTimer = setTimeout(() => {
+      state.spawnTimer = null;
+      if (b !== state.bot) return;
 
-    // Auto Pathfinder default Movements setup
-    if (minecraftData && Movements) {
-      try {
-        const mcData = minecraftData(b.version);
-        if (mcData) {
-          const move = new Movements(b);
-          move.canDig = false;
-          (b as any).pathfinder?.setMovements(move);
-        }
-      } catch {}
-    }
+      startAfkModules(state, cfg);
 
-    // Auto login/register password execution
-    const rp = decryptPass(cfg.password);
-    if (rp) {
-      setTimeout(() => {
-        if (b !== state.bot) return;
+      // Auto Pathfinder default Movements setup
+      if (minecraftData && Movements) {
+        try {
+          const mcData = minecraftData(b.version);
+          if (mcData) {
+            const move = new Movements(b);
+            move.canDig = false;
+            (b as any).pathfinder?.setMovements(move);
+          }
+        } catch {}
+      }
+
+      // Auto login/register password execution
+      const rp = decryptPass(cfg.password);
+      if (rp) {
         try {
           b.chat(`/login ${rp}`);
         } catch {}
-      }, 1_500);
-    }
+      }
+    }, SPAWN_ACTION_DELAY_MS);
   });
 
   b.on("chat", (username: string, message: string) => {
@@ -820,6 +861,15 @@ function createMineflayerBot(slotId: string, cfg: any) {
   b.on("kicked", (reason: any) => {
     if (b !== state.bot) return;
     const msg = parseKickReason(reason);
+
+    if (isSonarKick(msg)) {
+      emitLog(slotId, "[System]", `🛡️ Sonar verification passed! Rejoining in ${SONAR_RECONNECT_MS / 1000}s...`);
+      sendDiscordWebhook(`[~] **Slot ${slotId} Sonar Verified**: Rejoining in ${SONAR_RECONNECT_MS / 1000}s...`, 0x38bdf8);
+      destroyBot(state);
+      scheduleReconnect(state, SONAR_RECONNECT_MS);
+      return;
+    }
+
     emitLog(slotId, "[System]", `❌ Kicked: ${msg}`);
     sendDiscordWebhook(`[!] **Slot ${slotId} Kicked**: ${msg}`, 0xff0000);
     destroyBot(state);
@@ -832,534 +882,19 @@ function createMineflayerBot(slotId: string, cfg: any) {
 
   b.on("end", (reason: any) => {
     if (b !== state.bot) return;
-    emitLog(slotId, "[System]", `🔌 Disconnected: ${String(reason ?? "unknown")}`);
-    sendDiscordWebhook(`[-] **Slot ${slotId} Disconnected**: ${String(reason ?? "unknown")}`, 0xf87171);
+    const reasonStr = parseKickReason(reason);
+
+    if (isSonarKick(reasonStr)) {
+      emitLog(slotId, "[System]", `🛡️ Sonar verification passed! Rejoining in ${SONAR_RECONNECT_MS / 1000}s...`);
+      sendDiscordWebhook(`[~] **Slot ${slotId} Sonar Verified**: Rejoining in ${SONAR_RECONNECT_MS / 1000}s...`, 0x38bdf8);
+      destroyBot(state);
+      scheduleReconnect(state, SONAR_RECONNECT_MS);
+      return;
+    }
+
+    emitLog(slotId, "[System]", `🔌 Disconnected: ${reasonStr}`);
+    sendDiscordWebhook(`[-] **Slot ${slotId} Disconnected**: ${reasonStr}`, 0xf87171);
     destroyBot(state);
     scheduleReconnect(state);
   });
 }
-
-function startSlot(slotId: string) {
-  const data = getSlotData(slotId);
-  if (!data?.registered) return { ok: false, error: "Slot not registered" };
-  if (!data.host) return { ok: false, error: "No host configured" };
-  const state = getState(slotId);
-  state.shouldReconnect = false;
-  cancelReconnect(state);
-  destroyBot(state);
-  state.reconnectAttempts = 0;
-  state.shouldReconnect = true;
-  state.isReconnecting = false;
-  state.destroyed = false;
-  createMineflayerBot(slotId, data);
-  return { ok: true };
-}
-
-function stopSlot(slotId: string) {
-  const state = getState(slotId);
-  state.shouldReconnect = false;
-  state.isReconnecting = false;
-  state.reconnectAttempts = 0;
-  cancelReconnect(state);
-  destroyBot(state);
-  emitStatus(slotId);
-  return { ok: true };
-}
-
-function restartSlot(slotId: string) {
-  stopSlot(slotId);
-  setTimeout(() => startSlot(slotId), 2_000);
-  return { ok: true };
-}
-
-// ================================================================
-//  EXPRESS SLOT CONTROL API ROUTES
-// ================================================================
-
-app.get("/api/slots", (_req, res) => {
-  const result: Record<string, any> = {};
-  for (let i = 1; i <= MAX_SLOTS; i++) {
-    const id = String(i);
-    const data = slotsData[id] ?? null;
-    const state = getState(id);
-    result[id] = {
-      registered: data?.registered ?? false,
-      username: data?.username ?? null,
-      host: data?.host ?? null,
-      online: !!state.bot?.entity,
-      reconnecting: state.isReconnecting,
-      pingInterval: data?.pingInterval ?? null,
-      fps: data?.fps ?? null,
-    };
-  }
-  res.json(result);
-});
-
-app.get("/api/slot/:id/status", (req, res) => {
-  const id = req.params.id;
-  const state = getState(id);
-  const data = getSlotData(id);
-  const online = !!state.bot?.entity;
-  const players = online ? Object.values(state.bot.players ?? {}).map((p: any) => p.username) : [];
-  res.json({
-    slotId: id,
-    registered: data?.registered ?? false,
-    online,
-    reconnecting: state.isReconnecting,
-    playerCount: players.length,
-    players,
-    host: data?.host ?? null,
-    username: data?.username ?? null,
-    pingInterval: data?.pingInterval ?? null,
-    fps: data?.fps ?? null,
-    coords: state.bot?.entity?.position ?? null,
-  });
-});
-
-app.post("/api/slot/:id/register", (req, res) => {
-  const id = req.params.id;
-  const num = Number(id);
-  if (!num || num < 1 || num > MAX_SLOTS) {
-    res.status(400).json({ error: "Invalid slot ID (1-100)" });
-    return;
-  }
-  const { host, port, version, username, password, pingInterval, fps } = req.body;
-  if (!host || !username) {
-    res.status(400).json({ error: "host and username required" });
-    return;
-  }
-  const existing = getSlotData(id) ?? {};
-  setSlotData(id, {
-    ...existing,
-    host,
-    port: Number(port) || 25565,
-    version: version || "auto",
-    username,
-    password: encryptPass(password),
-    registered: true,
-    pingInterval: pingInterval ? Number(pingInterval) : null,
-    fps: fps ? Number(fps) : null,
-  });
-  emitLog(id, "[System]", `📝 Slot ${id} registered: ${username} @ ${host}`);
-  res.json({ ok: true });
-});
-
-app.post("/api/slot/:id/start", (req, res) => {
-  const result = startSlot(req.params.id);
-  if (!result.ok) {
-    res.status(400).json(result);
-    return;
-  }
-  emitLog(req.params.id, "[System]", "🚀 Bot starting...");
-  res.json(result);
-});
-
-app.post("/api/slot/:id/stop", (req, res) => {
-  res.json(stopSlot(req.params.id));
-  emitLog(req.params.id, "[System]", "⏹ Bot stopped.");
-});
-
-app.post("/api/slot/:id/restart", (req, res) => {
-  res.json(restartSlot(req.params.id));
-  emitLog(req.params.id, "[System]", "🔄 Restarting bot...");
-});
-
-app.post("/api/slot/:id/chat", (req, res) => {
-  const state = getState(req.params.id);
-  const { message } = req.body;
-  if (!message) {
-    res.status(400).json({ error: "message required" });
-    return;
-  }
-  if (!state.bot?.entity) {
-    res.status(400).json({ error: "Bot not online" });
-    return;
-  }
-  try {
-    state.bot.chat(message);
-    res.json({ ok: true });
-  } catch {
-    res.status(500).json({ error: "Failed to send" });
-  }
-});
-
-app.delete("/api/slot/:id", (req, res) => {
-  const id = req.params.id;
-  stopSlot(id);
-  deleteSlotData(id);
-  emitLog(id, "[System]", `🗑 Slot ${id} deleted.`);
-  io.emit("slotDeleted", { slotId: id });
-  res.json({ ok: true });
-});
-
-app.get("/api/slot/:id/settings", (req, res) => {
-  const d = getSlotData(req.params.id) ?? {};
-  const { password: _, ...safe } = d;
-  res.json(safe);
-});
-
-app.get("/api/admin/slot/:id/password", requireAdmin, (req, res) => {
-  const d = getSlotData(req.params.id);
-  if (!d?.registered) {
-    res.status(404).json({ error: "Slot not registered" });
-    return;
-  }
-  const plain = decryptPass(d.password);
-  res.json({ slotId: req.params.id, username: d.username, password: plain || "(no password set)" });
-});
-
-// ================================================================
-// DASHBOARD & HTML INTERFACE ROUTES (FROM INDEX.JS)
-// ================================================================
-
-app.get("/ping", (_req, res) => res.send("pong"));
-
-app.get("/health", (_req, res) => {
-  const activeBots = [...botStates.values()].filter(s => s.bot?.entity).length;
-  const slot1 = getState("1");
-  res.json({
-    status: activeBots > 0 ? "connected" : "disconnected",
-    activeBots,
-    uptime: Math.floor(process.uptime()),
-    coords: slot1?.bot?.entity?.position ?? null,
-    lastActivity: slot1?.lastActivity ?? Date.now(),
-    memoryUsage: (process.memoryUsage().heapUsed / 1024 / 1024).toFixed(2) + " MB",
-  });
-});
-
-app.get("/api/healthz", (_req, res) => {
-  const activeBots = [...botStates.values()].filter(s => s.bot?.entity).length;
-  res.json({ status: "ok", activeBots });
-});
-
-// Primary HTML Dashboard View
-app.get("/", (_req, res) => {
-  res.send(`
-    <!DOCTYPE html>
-    <html lang="en">
-      <head>
-        <title>Minecraft AFK Bot Manager</title>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-        <style>
-          *, *::before, *::after { box-sizing: border-box; }
-          body {
-            font-family: 'Inter', -apple-system, sans-serif;
-            background: #0d1117;
-            color: #e6edf3;
-            margin: 0;
-            padding: 24px;
-            display: flex;
-            justify-content: center;
-          }
-          main { width: 100%; max-width: 650px; }
-          header { margin-bottom: 24px; }
-          header h1 { font-size: 26px; font-weight: 700; color: #f0f6fc; margin: 0; }
-          header p { font-size: 14px; color: #8b949e; margin: 6px 0 0; }
-          .status-section {
-            border-radius: 12px;
-            padding: 20px 24px;
-            margin-bottom: 16px;
-            display: flex;
-            align-items: center;
-            gap: 16px;
-          }
-          .status-section.online  { background: #0d2218; border: 2px solid #238636; }
-          .status-section.offline { background: #200d0d; border: 2px solid #da3633; }
-          .status-icon {
-            width: 44px; height: 44px; border-radius: 50%;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 20px; flex-shrink: 0;
-          }
-          .status-icon.online  { background: #238636; }
-          .status-icon.offline { background: #da3633; }
-          .status-label { font-size: 18px; font-weight: 700; }
-          .status-label.online  { color: #3fb950; }
-          .status-label.offline { color: #f85149; }
-          .status-detail { font-size: 13px; color: #8b949e; margin-top: 3px; }
-          .stat-card {
-            background: #161b22; border: 1px solid #21262d;
-            border-radius: 10px; padding: 16px 20px; margin-bottom: 10px;
-          }
-          dt { font-size: 12px; color: #8b949e; font-weight: 600; margin-bottom: 4px; }
-          dd { margin: 0; font-size: 17px; font-weight: 600; color: #e6edf3; }
-          .btn-grid { display: grid; gap: 10px; margin-bottom: 10px; grid-template-columns: 1fr 1fr; }
-          .btn {
-            min-height: 48px; border-radius: 10px; font-size: 14px; font-weight: 700;
-            cursor: pointer; display: flex; align-items: center; justify-content: center;
-            text-decoration: none; font-family: inherit; border: none;
-          }
-          .btn-start { border: 2px solid #238636; background: #0d2218; color: #3fb950; }
-          .btn-stop  { border: 2px solid #da3633; background: #200d0d; color: #f85149; }
-          .btn-sec   { border: 1px solid #21262d; background: #161b22; color: #8b949e; }
-          .btn-sec:hover { background: #21262d; color: #c9d1d9; }
-        </style>
-      </head>
-      <body>
-        <main>
-          <header>
-            <h1>AFK Bot Dashboard</h1>
-            <p>Multi-Slot Minecraft Anti-AFK Server & Live Status</p>
-          </header>
-
-          <section id="status-section" class="status-section offline">
-            <div id="status-icon" class="status-icon offline">✗</div>
-            <div>
-              <div id="status-label" class="status-label offline">Connecting…</div>
-              <div id="status-detail" class="status-detail">Checking bot instances</div>
-            </div>
-          </section>
-
-          <section>
-            <dl>
-              <div class="stat-card">
-                <dt>Active Bot Slots</dt>
-                <dd id="bots-count">0 Online</dd>
-              </div>
-              <div class="stat-card">
-                <dt>Uptime</dt>
-                <dd id="uptime-text">0s</dd>
-              </div>
-            </dl>
-          </section>
-
-          <section class="controls">
-            <div class="btn-grid">
-              <button class="btn btn-start" onclick="startSlot('1')">Start Slot 1</button>
-              <button class="btn btn-stop" onclick="stopSlot('1')">Stop Slot 1</button>
-            </div>
-            <div class="btn-grid">
-              <a href="/tutorial" class="btn btn-sec">Setup Guide</a>
-              <a href="/logs" class="btn btn-sec">Live Console Logs</a>
-            </div>
-          </section>
-        </main>
-
-        <script>
-          async function update() {
-            try {
-              const r = await fetch('/health');
-              const data = await r.json();
-              const online = data.activeBots > 0;
-              const section = document.getElementById('status-section');
-              const icon = document.getElementById('status-icon');
-              const label = document.getElementById('status-label');
-              const detail = document.getElementById('status-detail');
-
-              section.className = 'status-section ' + (online ? 'online' : 'offline');
-              icon.className = 'status-icon ' + (online ? 'online' : 'offline');
-              icon.textContent = online ? '✓' : '✗';
-              label.className = 'status-label ' + (online ? 'online' : 'offline');
-              label.textContent = online ? 'Online (' + data.activeBots + ' Active)' : 'Offline';
-              detail.textContent = online ? 'Bot running anti-AFK tasks' : 'No bots currently connected';
-
-              document.getElementById('bots-count').textContent = data.activeBots + ' Bots Active';
-              document.getElementById('uptime-text').textContent = data.uptime + ' seconds';
-            } catch (e) {}
-          }
-          async function startSlot(id) {
-            const r = await fetch('/api/slot/' + id + '/start', { method: 'POST' });
-            update();
-          }
-          async function stopSlot(id) {
-            const r = await fetch('/api/slot/' + id + '/stop', { method: 'POST' });
-            update();
-          }
-          setInterval(update, 3000);
-          update();
-        </script>
-      </body>
-    </html>
-  `);
-});
-
-app.get("/tutorial", (_req, res) => {
-  res.send(`
-    <!DOCTYPE html>
-    <html lang="en">
-      <head>
-        <title>Setup Guide</title>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-        <style>
-          body { font-family: 'Inter', sans-serif; background: #0d1117; color: #e6edf3; padding: 40px 24px; margin: 0; }
-          main { max-width: 560px; margin: 0 auto; }
-          .card { background: #161b22; border: 1px solid #21262d; border-radius: 12px; padding: 24px; margin-bottom: 16px; }
-          h1 { color: #f0f6fc; font-size: 24px; margin-bottom: 12px; }
-          p, li { color: #8b949e; font-size: 14px; line-height: 1.6; }
-          a { color: #58a6ff; text-decoration: none; }
-        </style>
-      </head>
-      <body>
-        <main>
-          <a href="/">← Back to Dashboard</a>
-          <h1>AFK Bot Setup Guide</h1>
-          <div class="card">
-            <h3>1. Configure Minecraft Server / Aternos</h3>
-            <ul>
-              <li>Install <strong>Paper/Bukkit</strong> software.</li>
-              <li>Enable <strong>Cracked</strong> mode if using offline authentication.</li>
-              <li>Install <code>ViaVersion</code> for multiversion compatibility.</li>
-            </ul>
-          </div>
-          <div class="card">
-            <h3>2. Manage Slots via API or Web Dashboard</h3>
-            <ul>
-              <li>Use the Live Console Logs at <code>/logs</code> to issue commands.</li>
-              <li>Register bot slots with your server IP and credentials.</li>
-              <li>Anti-AFK movement, auto-eating, and reconnection are automatic.</li>
-            </ul>
-          </div>
-        </main>
-      </body>
-    </html>
-  `);
-});
-
-app.get("/logs", (_req, res) => {
-  const logs = getGlobalLogs();
-  const escapeHTML = (str: string) =>
-    str.replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[m] || m);
-
-  res.send(`
-    <!DOCTYPE html>
-    <html lang="en">
-      <head>
-        <title>Live Bot Logs & Console</title>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-        <style>
-          body { font-family: 'Inter', sans-serif; background: #0d1117; color: #e6edf3; margin: 0; padding: 24px; }
-          main { max-width: 760px; margin: 0 auto; }
-          .log-box {
-            background: #0d1117; border: 1px solid #21262d; border-radius: 12px;
-            padding: 16px; height: 480px; overflow-y: auto; font-family: monospace; font-size: 13px; line-height: 1.6;
-          }
-          .log-entry { display: block; word-break: break-all; }
-          .console-row { display: flex; gap: 10px; margin-top: 12px; }
-          .input { flex: 1; background: #161b22; border: 1px solid #21262d; border-radius: 8px; padding: 10px; color: #fff; font-family: monospace; }
-          .btn { background: #238636; color: #fff; border: none; padding: 10px 18px; border-radius: 8px; font-weight: 700; cursor: pointer; }
-          a { color: #58a6ff; text-decoration: none; }
-        </style>
-      </head>
-      <body>
-        <main>
-          <a href="/">← Back to Dashboard</a>
-          <h2>Bot Live Console Logs</h2>
-          <div class="log-box" id="logs">
-            ${logs.map(l => `<span class="log-entry">${escapeHTML(l)}</span>`).join("")}
-          </div>
-          <div class="console-row">
-            <input id="cmd" class="input" placeholder="Type chat message or /command for Slot 1..." onkeydown="if(event.key==='Enter') sendCmd()">
-            <button class="btn" onclick="sendCmd()">Send</button>
-          </div>
-        </main>
-        <script>
-          const box = document.getElementById('logs');
-          box.scrollTop = box.scrollHeight;
-          async function sendCmd() {
-            const input = document.getElementById('cmd');
-            const val = input.value.trim();
-            if (!val) return;
-            input.value = '';
-            await fetch('/api/slot/1/chat', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ message: val })
-            });
-            setTimeout(() => location.reload(), 500);
-          }
-          setInterval(() => location.reload(), 6000);
-        </script>
-      </body>
-    </html>
-  `);
-});
-
-app.post("/start", (_req, res) => {
-  const result = startSlot("1");
-  res.json(result);
-});
-
-app.post("/stop", (_req, res) => {
-  const result = stopSlot("1");
-  res.json(result);
-});
-
-app.post("/command", (req, res) => {
-  const cmd = (req.body.command || "").trim();
-  if (!cmd) {
-    res.json({ success: false, msg: "Empty command." });
-    return;
-  }
-  const state = getState("1");
-  if (state.bot?.entity) {
-    try {
-      state.bot.chat(cmd);
-      res.json({ success: true, msg: `Sent to slot 1: ${cmd}` });
-    } catch (e: any) {
-      res.json({ success: false, msg: e.message });
-    }
-  } else {
-    res.json({ success: false, msg: "Slot 1 bot is offline" });
-  }
-});
-
-// ── Socket.IO Connection ──────────────────────────────────────────
-io.on("connection", (socket) => {
-  addGlobalLog(`[WS] Client connected: ${socket.id}`);
-  for (let i = 1; i <= MAX_SLOTS; i++) {
-    emitStatus(String(i));
-  }
-  socket.on("disconnect", () => {
-    addGlobalLog(`[WS] Client disconnected: ${socket.id}`);
-  });
-});
-
-// ── Auto-start registered slots on boot ─────────────────────────
-for (const [id, data] of Object.entries(slotsData)) {
-  if (data?.registered && data?.host) {
-    addGlobalLog(`[Boot] Auto-starting slot ${id}...`);
-    setTimeout(() => startSlot(id), 3_000 + Number(id) * 300);
-  }
-}
-
-// ── Self-ping Keep-Alive ──────────────────────────────────────────
-const pingTarget =
-  process.env.APP_URL ||
-  process.env.RENDER_EXTERNAL_URL ||
-  process.env.REPLIT_DOMAINS;
-
-if (pingTarget) {
-  const base = pingTarget.startsWith("http") ? pingTarget : `https://${pingTarget.split(",")[0]}`;
-  const selfUrl = `${base}/ping`;
-  const interval = parseInt(process.env.PING_INTERVAL_MS || "240000") || 4 * 60_000;
-  setInterval(async () => {
-    try {
-      await fetch(selfUrl);
-      addGlobalLog(`[KeepAlive] ✅ Self-ping OK — ${new Date().toLocaleTimeString()}`);
-    } catch (e: any) {
-      addGlobalLog(`[KeepAlive] ⚠️ Ping failed: ${e.message}`);
-    }
-  }, interval);
-  addGlobalLog(`[KeepAlive] 🚀 Self-ping started → ${selfUrl}`);
-}
-
-// ── Immortal Crash Recovery Process Event Handlers ────────────────
-process.on("uncaughtException", (err) => {
-  addGlobalLog(`[FATAL] Uncaught Exception: ${err.message || err}`);
-});
-
-process.on("unhandledRejection", (reason) => {
-  addGlobalLog(`[FATAL] Unhandled Rejection: ${reason}`);
-});
-
-// ── HTTP Listening Server ─────────────────────────────────────────
-httpServer.listen(PORT, () => {
-  addGlobalLog(`==================================================`);
-  addGlobalLog(` Minecraft AFK Bot Manager Server Running on Port ${PORT}`);
-  addGlobalLog(`==================================================`);
-});
