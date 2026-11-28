@@ -62,7 +62,7 @@ const AUTH_FILE = path.join(__dirname, "auth-data.json");
 const LOGS_LIMIT = 500;
 
 // Logging store for web dashboard / logs
-const inMemoryLogs: string[] = [];
+const inMemoryLogs = [];
 
 function addGlobalLog(msg: string) {
   const timestamp = new Date().toISOString();
